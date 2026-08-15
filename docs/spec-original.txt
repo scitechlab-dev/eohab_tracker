@@ -1,0 +1,20 @@
+
+Mejoras adicionales:
+
+Ingreso de sitios criticos que deben estar fuera del radio de operacion
+Capa que permita ver zonas no riesgosas de operar 
+Analisis estadistico, pregunta: ¿Qué tal probable es que si lanzamos enun punto opere en zona de riesgo? (1 - Total sin riesgo / Total simulaciones) * 100%
+¿Cómo reducir el riesgo por impacto y los costos de lanzamiento de globos: Helio consumido?
+AG: Para encontrar zonas de lanzamiento.
+
+Funcion objetivo:
+
+Premios
+- Cercania de carreteras. Facilita acceso. Considerar en lanzamiento y recuperación. 
+
+Castigos
+- Diferencia de altura, a mayor altura mayor dificultad
+- Zona urbana. Incrementa el riesgo de daño a personas y vivendas. 
+
+
+

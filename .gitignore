@@ -1,0 +1,30 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+
+# --- Datos de runtime, cache, logs y SECRETOS ---
+# data/ es estado persistente (no código); se respalda aparte con
+# scripts/backup_data.sh. Incluye admin_token.txt (secreto), la BD, los CSV de
+# trayectorias, el cache del heatmap y los logs. No se versiona.
+site_monitor/data/*
+!site_monitor/data/.gitkeep
+
+# --- Clones externos (projecthorus) con su propio historial git ---
+# Se mantienen versionados en sus propios repos upstream, no en este.
+/tawhiri-docker-compose/
+/leaflet_predictor/
+
+# --- Backups ---
+eohab-backups/
+
+# --- Config local de Claude Code (por máquina, no se versiona) ---
+.claude/settings.local.json
+
+# --- SO / editores ---
+.DS_Store
+*.swp
+*~

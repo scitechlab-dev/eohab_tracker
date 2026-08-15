@@ -1,0 +1,244 @@
+{% extends "base.html" %}
+{% block title %}Monitoreo HAB — Sitios de Lanzamiento{% endblock %}
+{% block content %}
+<div id="map" class="map"></div>
+
+<!-- Barra superior flotante -->
+<header class="app-topbar glass">
+    <div class="brand">
+        <h1>Monitoreo <span class="brand-accent">HAB</span></h1>
+        <p>Sitios de lanzamiento · High-Altitude Balloon</p>
+    </div>
+    <div class="status-chips">
+        <span id="chip-noaa" class="chip" title="Vigencia del dataset NOAA / Tawhiri">
+            <span class="chip-key">NOAA</span><span class="chip-text">…</span>
+        </span>
+        <span id="chip-weather" class="chip" title="Clima de hoy">
+            <span class="chip-key">☀ Clima</span><span class="chip-text">…</span>
+        </span>
+        <span id="chip-summary" class="chip" title="Resumen del monitoreo">
+            <span class="chip-key">📍 Monitoreo</span><span class="chip-text">…</span>
+        </span>
+    </div>
+    <button id="info-btn" class="info-btn" title="Acerca del proyecto" aria-label="Información">i</button>
+</header>
+
+<!-- Botón para colapsar el panel -->
+<button id="panel-toggle" class="panel-toggle glass" title="Mostrar/ocultar panel">‹</button>
+
+<!-- Panel lateral flotante -->
+<aside id="side-panel" class="side-panel glass">
+    <div class="tabs">
+        <button class="tab is-active" data-tab="add">＋ Nuevo punto</button>
+        <button class="tab" data-tab="filters">Filtros</button>
+        <button class="tab" data-tab="accuracy">📐 Fiabilidad</button>
+    </div>
+
+    <!-- TAB: Agregar punto -->
+    <div class="tab-pane is-active" data-pane="add">
+        <p class="pane-hint">Haz clic en el mapa para fijar la ubicación, o escribe las coordenadas.</p>
+        <form id="add-site-form" class="form">
+            <label class="field">Nickname del sitio
+                <input type="text" id="nickname" required placeholder="ej. OMM">
+            </label>
+            <div class="field-row">
+                <label class="field">Latitud
+                    <input type="number" id="latitude" step="any" required placeholder="13.7159">
+                </label>
+                <label class="field">Longitud
+                    <input type="number" id="longitude" step="any" required placeholder="-89.1560">
+                </label>
+            </div>
+            <label class="field">Altitud de lanzamiento (m)
+                <input type="number" id="launch_altitude" step="any" value="0" required>
+            </label>
+
+            <details class="group" open>
+                <summary>Globo y gas</summary>
+                <p class="pane-hint">Determinan ascenso y altitud de burst (se calculan automáticamente).</p>
+                <label class="field">Globo
+                    <select id="balloon_model" required></select>
+                </label>
+                <label class="field">Gas de elevación
+                    <select id="gas" required>
+                        <option value="he">Helio</option>
+                        <option value="h">Hidrógeno</option>
+                        <option value="ch4">Metano</option>
+                    </select>
+                </label>
+                <label class="field">Masa de payload (g)
+                    <input type="number" id="payload_mass_g" step="any" required placeholder="1500">
+                </label>
+                <label class="field">¿Qué quieres fijar?
+                    <select id="target_mode">
+                        <option value="burst_altitude">Altitud de burst objetivo</option>
+                        <option value="ascent_rate">Tasa de ascenso objetivo</option>
+                    </select>
+                </label>
+                <label class="field">
+                    <span id="target_value_label">Altitud de burst objetivo (m)</span>
+                    <input type="number" id="target_value" step="any" required placeholder="30000">
+                </label>
+            </details>
+
+            <details class="group">
+                <summary>Paracaídas</summary>
+                <p class="pane-hint">Determina la tasa de descenso (Cd estándar = 0.8).</p>
+                <label class="field">Diámetro de paracaídas (m)
+                    <input type="number" id="parachute_diameter_m" step="any" required placeholder="1.5">
+                </label>
+            </details>
+
+            <button type="submit" id="add-submit" class="btn-primary">Guardar punto y simular</button>
+            <p id="form-error" class="error"></p>
+            <div id="form-result" class="form-result"></div>
+        </form>
+    </div>
+
+    <!-- TAB: Filtros -->
+    <div class="tab-pane" data-pane="filters">
+        <form id="filters-form" class="form">
+            <label class="field">Sitio
+                <select id="f-site"><option value="">Todos</option></select>
+            </label>
+            <label class="field">Anticipación (día 0-7)
+                <select id="f-day-offset">
+                    <option value="">Todas</option>
+                    <option value="0">0 (mismo día)</option>
+                    <option value="1">1</option><option value="2">2</option>
+                    <option value="3">3</option><option value="4">4</option>
+                    <option value="5">5</option><option value="6">6</option>
+                    <option value="7">7</option>
+                </select>
+            </label>
+            <div class="field-row">
+                <label class="field">Trayectoria desde
+                    <input type="date" id="f-traj-date-from">
+                </label>
+                <label class="field">Trayectoria hasta
+                    <input type="date" id="f-traj-date-to">
+                </label>
+            </div>
+            <label class="field">Modelo de globo
+                <input type="text" id="f-balloon-model" placeholder="ej. k1500">
+            </label>
+            <label class="field">Masa payload (g)
+                <input type="number" id="f-payload-mass">
+            </label>
+            <div class="field-row">
+                <label class="field">Diám. mín. (nm)
+                    <input type="number" id="f-diameter-min" step="0.1">
+                </label>
+                <label class="field">Diám. máx. (nm)
+                    <input type="number" id="f-diameter-max" step="0.1">
+                </label>
+            </div>
+            <div class="filter-actions">
+                <button type="submit" class="btn-primary">Filtrar</button>
+                <button type="button" id="filters-clear" class="btn-ghost">Limpiar</button>
+            </div>
+        </form>
+    </div>
+
+    <!-- TAB: Fiabilidad (comparación por anticipación) -->
+    <div class="tab-pane" data-pane="accuracy">
+        <p class="pane-hint">
+            Para una misma fecha de trayectoria, compara el aterrizaje predicho
+            el <em>mismo día</em> (día 0, la referencia) con el predicho
+            <em>N días antes</em>. La barra muestra cuántos km se desvía la
+            predicción por cada día de anticipación: mientras más corta, más
+            fiable fue pronosticar con esa antelación.
+        </p>
+        <form id="accuracy-form" class="form">
+            <label class="field">Sitio
+                <select id="acc-site" required></select>
+            </label>
+            <label class="field">Fecha de trayectoria
+                <input type="date" id="acc-traj-date" required>
+            </label>
+            <div class="filter-actions">
+                <button type="submit" class="btn-primary">Calcular fiabilidad</button>
+                <button type="button" id="acc-summary-btn" class="btn-ghost">Resumen del sitio</button>
+            </div>
+        </form>
+        <div id="acc-result" class="acc-result"></div>
+    </div>
+</aside>
+
+<!-- Drawer inferior: tabla de simulaciones -->
+<section id="sim-drawer" class="sim-drawer glass">
+    <header class="drawer-header" id="drawer-header">
+        <h3>Simulaciones <span id="sim-count" class="count">0</span></h3>
+        <div class="drawer-tools">
+            <span id="traj-shown" class="traj-shown" title="Trayectorias dibujadas en el mapa" hidden>
+                <span class="traj-shown-n">0</span> en el mapa
+            </span>
+            <button type="button" id="traj-clear" class="btn-mini" title="Quitar todas las trayectorias del mapa" hidden>Limpiar mapa</button>
+            <button class="drawer-chevron" id="drawer-chevron" title="Expandir/colapsar">▾</button>
+        </div>
+    </header>
+    <div class="drawer-body">
+        <p class="drawer-hint">Marca la casilla para superponer <strong>varias trayectorias</strong> a la vez sobre el mapa de calor. Cada una toma un color; clic en la fila para enfocarla.</p>
+        <table id="sim-table">
+            <thead>
+                <tr>
+                    <th class="col-show" title="Mostrar en el mapa">👁</th>
+                    <th>ID</th><th>Sitio</th>
+                    <th>Ejecución</th><th>Trayectoria</th><th>Día +N</th>
+                    <th>Hora</th><th>Globo</th><th>Payload (g)</th><th>Diám. (nm)</th><th>Dataset NOAA</th>
+                </tr>
+            </thead>
+            <tbody></tbody>
+        </table>
+        <p id="sim-empty" class="sim-empty">No hay simulaciones para los filtros actuales.</p>
+    </div>
+</section>
+
+<!-- Modal de información (botón "i") -->
+<div id="info-modal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="info-title">
+    <div class="modal glass">
+        <button id="info-close" class="modal-close" title="Cerrar" aria-label="Cerrar">×</button>
+        <h2 id="info-title">🎈 Proyecto EOHAB · Monitoreo de Sitios de Lanzamiento</h2>
+
+        <p class="modal-lead">
+            Plataforma para <strong>monitorear sitios candidatos de lanzamiento de globos de
+            gran altitud (HAB)</strong> y predecir su trayectoria con el motor
+            <em>Tawhiri</em> (CUSF/SondeHub) usando datos meteorológicos <em>GFS de NOAA</em>.
+        </p>
+
+        <h3>¿Qué hace?</h3>
+        <p>
+            Por cada sitio vigilado, el sistema simula automáticamente el lanzamiento de
+            <strong>hoy</strong> y de los <strong>próximos días</strong> dentro de la ventana de
+            pronóstico (anticipación de 0 a 7 días). Así se puede comparar qué tan fiable es la
+            predicción según con cuánta antelación se calculó. Cada simulación se guarda en el
+            historial con su trayectoria, punto de aterrizaje y diámetro de operación.
+        </p>
+
+        <h3>¿Cómo se usa?</h3>
+        <ol>
+            <li><strong>Explora el mapa</strong>: elige el tipo de mapa (oscuro, satélite, relieve…)
+                arriba a la derecha.</li>
+            <li><strong>Activa capas</strong>: precipitación, viento y temperatura de NOAA sobre
+                El Salvador, y el <strong>mapa de calor de aterrizajes</strong> (zonas donde más
+                caen los globos).</li>
+            <li><strong>Agrega un punto a monitorear</strong>: en el panel “＋ Nuevo punto”, haz
+                clic en el mapa o escribe las coordenadas, elige globo/gas/payload y guarda. El
+                sistema calcula la física (ascenso, burst, descenso) y genera las simulaciones.</li>
+            <li><strong>Consulta el historial</strong>: en “Filtros” acota por sitio, anticipación,
+                fechas, modelo de globo o diámetro; haz clic en una simulación para dibujar su
+                trayectoria.</li>
+        </ol>
+
+        <h3>Créditos</h3>
+        <p>Elaborado por el <strong>Equipo de Investigación del proyecto EOHAB</strong>.</p>
+
+        <h3>Contacto</h3>
+        <p><a href="mailto:scitechlab.dev@gmail.com">scitechlab.dev@gmail.com</a></p>
+    </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script src="https://unpkg.com/leaflet.heat@0.2.0/dist/leaflet-heat.js"></script>
+<script src="{{ static_v('js/dashboard.js') }}"></script>
+{% endblock %}
