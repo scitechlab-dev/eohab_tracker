@@ -1,0 +1,23 @@
+# Plantilla del servicio systemd de la web (dashboard + API).
+# Instalar en una máquina nueva:
+#   sudo cp deploy/site-monitor.service /etc/systemd/system/
+#   (ajusta User/WorkingDirectory/ExecStart si cambian usuario o ruta)
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now site-monitor
+#
+# Ajusta estas rutas/usuario si el despliegue no es el de referencia
+# (usuario scitechlab-pi, proyecto en ~/Documents/eohab_tracker).
+[Unit]
+Description=Site Monitor - HAB launch site dashboard
+After=network.target
+
+[Service]
+Type=simple
+User=scitechlab-pi
+WorkingDirectory=/home/scitechlab-pi/Documents/eohab_tracker/site_monitor
+ExecStart=/usr/bin/python3 -m gunicorn -b 0.0.0.0:8002 app:app
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

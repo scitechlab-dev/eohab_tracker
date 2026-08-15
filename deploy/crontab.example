@@ -1,0 +1,12 @@
+# Entradas del crontab del usuario (crontab -e para instalarlas).
+# Ajusta las rutas si el proyecto no está en ~/Documents/eohab_tracker.
+#
+# 1) Simulaciones cada 6 h (con margen tras los ciclos NOAA 00/06/12/18 UTC).
+#    Idempotente: si el dataset no cambió, no re-simula.
+40 3,9,15,21 * * * /usr/bin/python3 /home/scitechlab-pi/Documents/eohab_tracker/site_monitor/simulate.py >> /home/scitechlab-pi/Documents/eohab_tracker/site_monitor/data/simulate.log 2>&1
+
+# 2) Backup diario de data/ (conserva los últimos 7 en ~/eohab-backups/).
+10 3 * * * /home/scitechlab-pi/Documents/eohab_tracker/site_monitor/scripts/backup_data.sh >> /home/scitechlab-pi/eohab-backups/backup.log 2>&1
+
+# 3) Poda de datasets GFS de NOAA antiguos (libera disco tras cada ciclo).
+50 3,9,15,21 * * * /home/scitechlab-pi/Documents/eohab_tracker/site_monitor/scripts/prune_noaa_datasets.sh >> /home/scitechlab-pi/Documents/eohab_tracker/site_monitor/data/prune.log 2>&1

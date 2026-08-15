@@ -1,0 +1,21 @@
+# Plantilla de configuración del túnel de Cloudflare (cloudflared).
+# NO contiene secretos: el archivo real vive en /etc/cloudflared/config.yml y
+# el JSON de credenciales del túnel (~/.cloudflared/<UUID>.json) NUNCA se versiona.
+#
+# Puesta en marcha (resumen; ver docs/operations.md §5):
+#   cloudflared tunnel login
+#   cloudflared tunnel create eohab
+#   # copia el UUID y la ruta del credentials-file que imprime el comando
+#   sudo cp deploy/cloudflared-config.example.yml /etc/cloudflared/config.yml
+#   # edita tunnel/credentials-file/hostname con tus valores
+#   cloudflared tunnel route dns eohab hab.tu-dominio.com
+#   sudo systemctl enable --now cloudflared
+
+tunnel: <UUID-DEL-TUNEL>
+credentials-file: /home/scitechlab-pi/.cloudflared/<UUID-DEL-TUNEL>.json
+
+ingress:
+  # Único servicio público: la web en :8002. NADA de SSH/VNC/Tawhiri aquí.
+  - hostname: hab.tu-dominio.com
+    service: http://localhost:8002
+  - service: http_status:404

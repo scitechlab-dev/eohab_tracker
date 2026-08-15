@@ -31,14 +31,21 @@ Tras editar código en `site_monitor/` (Python/templates/JS): `sudo systemctl re
 
 ## 2. Simulaciones (cron)
 
-Entrada en el crontab del usuario (`crontab -l`):
+Entradas en el crontab del usuario (`crontab -l`; plantilla versionada en
+[`deploy/crontab.example`](../deploy/crontab.example)):
 
 ```
+# Simulaciones (cada 6 h, con margen tras los ciclos NOAA 00/06/12/18 UTC)
 40 3,9,15,21 * * * /usr/bin/python3 .../site_monitor/simulate.py >> .../data/simulate.log 2>&1
+# Backup diario de data/ (conserva 7) — ver §6
+10 3 * * *        .../site_monitor/scripts/backup_data.sh >> ~/eohab-backups/backup.log 2>&1
+# Poda de datasets GFS de NOAA antiguos (libera disco tras cada ciclo)
+50 3,9,15,21 * * * .../site_monitor/scripts/prune_noaa_datasets.sh >> .../data/prune.log 2>&1
 ```
 
-Corre **cada 6 h** (≈ con margen tras los ciclos NOAA 00/06/12/18 UTC). Es
-idempotente: si el dataset no cambió desde la última corrida, no hace nada.
+`simulate.py` corre **cada 6 h** (≈ con margen tras los ciclos NOAA 00/06/12/18
+UTC). Es idempotente: si el dataset no cambió desde la última corrida, no hace nada.
+La poda corre 10 min después de cada simulación.
 
 ```bash
 # Forzar una corrida ahora (útil tras agregar un sitio):

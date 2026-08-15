@@ -34,6 +34,7 @@ cada corrida de simulaciones).
 | [`docs/operations.md`](docs/operations.md) | Operación: arrancar/parar/reiniciar servicios, cron, reapuntar/revertir el túnel, backups, troubleshooting. |
 | [`docs/roadmap.md`](docs/roadmap.md) | Mejoras pendientes y futuras (zonas de riesgo, análisis estadístico, optimización de sitios). |
 | [`docs/spec-original.txt`](docs/spec-original.txt) | Notas/spec original del usuario, preservadas verbatim. |
+| [`deploy/`](deploy/) | Plantillas de despliegue: unit systemd, crontab y config de Cloudflare (sin secretos). |
 
 ---
 
@@ -73,6 +74,8 @@ eohab_tracker/
 │       ├── heatmap.json       ← cache del mapa de calor (se regenera solo)
 │       └── simulate.log       ← log de las corridas de cron
 │
+├── deploy/                    ← plantillas de despliegue (systemd, cron, cloudflared)
+│
 ├── tawhiri-docker-compose/    ← BACKEND: stack Docker de Tawhiri
 │   │                             (API de predicción + downloader de GFS NOAA)
 │   └── ...                     ← contenedores: tawhiri (:8000) + updater
@@ -110,3 +113,56 @@ cd ~/Documents/eohab_tracker/site_monitor && python3 simulate.py
 ```
 
 Operación y reversión detalladas en [`docs/operations.md`](docs/operations.md).
+
+---
+
+## Instalación en una máquina nueva (desde cero)
+
+Pasos para levantar el proyecto en otro dispositivo (probado en Raspberry Pi 5,
+Python 3.13). Los archivos de despliegue de referencia están en [`deploy/`](deploy/).
+
+**1. Clonar el repositorio**
+```bash
+git clone https://github.com/scitechlab-dev/eohab_tracker.git
+cd eohab_tracker
+```
+
+**2. Backend de predicción (Tawhiri) — clone externo, no incluido en este repo**
+```bash
+# Stack Docker de Tawhiri + updater de GFS (projecthorus). Expone la API en :8000.
+git clone https://github.com/projecthorus/tawhiri-docker-compose.git
+cd tawhiri-docker-compose && docker compose up -d && cd ..
+# La primera descarga de datasets GFS por el updater tarda; verifica con:
+#   curl -s localhost:8000/api/datasetcheck
+```
+
+**3. Dependencias de Python de la web**
+```bash
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r site_monitor/requirements.txt   # flask, gunicorn, requests, numpy
+```
+
+**4. Probar la web a mano**
+```bash
+cd site_monitor && python3 app.py        # http://localhost:8002
+```
+`data/` (SQLite + CSV + sitios + heatmap) se crea solo en el primer arranque.
+
+**5. Servicios permanentes (systemd) y tareas programadas (cron)**
+```bash
+# Web como servicio (ajusta usuario/ruta en el archivo si difieren):
+sudo cp deploy/site-monitor.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now site-monitor
+
+# Simulaciones + backup + poda (revisa las rutas antes):
+crontab deploy/crontab.example      # o pégalas con: crontab -e
+
+# Publicación pública opcional (Cloudflare Tunnel):
+#   ver deploy/cloudflared-config.example.yml y docs/operations.md §5
+```
+
+> **Lo que NO está en el repo** (por diseño): la carpeta `site_monitor/data/`
+> (estado de runtime + `admin_token.txt` secreto; se respalda aparte), el backend
+> `tawhiri-docker-compose/` y el `leaflet_predictor/` de referencia (clones de
+> projecthorus con su propio git), y el JSON de credenciales del túnel. Ver
+> [`.gitignore`](.gitignore) y [`deploy/`](deploy/).
