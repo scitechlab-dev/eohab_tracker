@@ -1,5 +1,7 @@
 import os
 import re
+import threading
+import traceback
 from datetime import datetime, timezone
 
 from flask import Flask, jsonify, redirect, render_template, request, url_for
@@ -56,6 +58,59 @@ def api_list_sites():
     return jsonify(storage.load_sites())
 
 
+@app.route("/api/sites/<nickname>/compliance", methods=["GET"])
+def api_site_compliance(nickname):
+    """Evaluación regulatoria AAC de un sitio: distancia lanzamiento→aterrizaje
+    contra el radio máximo (5 nm por defecto, ajustable con `radio_nm`). Acepta
+    los mismos filtros de período que `/api/simulations` (trajectory_date_from/to,
+    day_offset, launch_hour, etc.); el sitio lo fija la URL."""
+    if nickname not in storage.load_sites():
+        return jsonify({"error": f"No existe el sitio “{nickname}”."}), 404
+
+    radio_raw = request.args.get("radio_nm")
+    radio_nm = 5.0
+    if radio_raw is not None:
+        try:
+            radio_nm = float(radio_raw)
+        except ValueError:
+            return jsonify({"error": "El radio debe ser un número (nm)."}), 400
+    if radio_nm <= 0:
+        return jsonify({"error": "El radio debe ser positivo (nm)."}), 400
+
+    filters = simulation_filters()
+    filters["site"] = nickname
+    return jsonify(storage.get_radius_compliance(filters, radio_nm))
+
+
+# Las mallas de alta se simulan de una en una: cada una son ~32 peticiones a
+# Tawhiri, y varias altas seguidas (o un abuso del endpoint público) pondrían
+# a competir por la CPU de la Pi a tantos hilos como altas.
+_alta_lock = threading.Semaphore(1)
+
+
+def _simulate_site_background(nickname, site):
+    """Simula la malla completa del sitio recién dado de alta, fuera de la
+    petición HTTP (son ~32 predicciones Tawhiri; en un worker síncrono
+    bloquearían el servicio decenas de segundos). Si falla, el siguiente ciclo
+    de cron re-simula el sitio igualmente, así que no se pierde cobertura."""
+    with _alta_lock:
+        _simulate_site_grid_logged(nickname, site)
+
+
+def _simulate_site_grid_logged(nickname, site):
+    try:
+        dataset_validity = tawhiri_client.get_dataset_validity()
+        now = datetime.now(timezone.utc)
+        results = simulate_core.simulate_site_grid(nickname, site, now, dataset_validity)
+        if results:
+            hm = heatmap.rebuild_cache()
+            print(f"[alta] {nickname}: {len(results)} simulaciones en segundo plano "
+                  f"(dataset {dataset_validity}); heatmap: {hm['count']} aterrizajes.", flush=True)
+    except Exception:
+        print(f"[alta] {nickname}: error en la simulación en segundo plano "
+              f"(el próximo ciclo de cron lo reintenta):\n{traceback.format_exc()}", flush=True)
+
+
 @app.route("/api/sites", methods=["POST"])
 def api_add_site():
     # Alta pública: sin clave. Guardas para evitar abuso del endpoint público.
@@ -67,7 +122,11 @@ def api_add_site():
         return jsonify({"error": "El nickname debe tener 1-24 caracteres (letras, números, espacio, - o _)."}), 400
 
     existing = storage.load_sites()
-    if nickname not in existing and len(existing) >= MAX_SITES:
+    if nickname in existing:
+        # Sin esto, un visitante sobrescribiría las coordenadas y el perfil de
+        # vuelo de un sitio real (y el cron pasaría a simular el punto cambiado).
+        return jsonify({"error": f"Ya existe un sitio llamado “{nickname}”. Elige otro nickname."}), 409
+    if len(existing) >= MAX_SITES:
         return jsonify({"error": f"Se alcanzó el máximo de {MAX_SITES} sitios monitoreados."}), 429
 
     try:
@@ -107,36 +166,30 @@ def api_add_site():
 
     saved = storage.add_site(nickname, site)
 
-    simulations = []
-    try:
-        dataset_validity = tawhiri_client.get_dataset_validity()
-        now = datetime.now(timezone.utc)
-        results = simulate_core.simulate_site_grid(nickname, saved, now, dataset_validity)
-        simulations = [
-            {"day_offset": d, "launch_hour": h, "simulation_id": sid}
-            for d, h, sid in results
-        ]
-        if simulations:
-            heatmap.rebuild_cache()
-    except tawhiri_client.TawhiriError as e:
-        return jsonify({"nickname": nickname, "site": saved, "simulations": [], "warning": str(e)}), 201
+    # La simulación (malla day_offset x launch_hour) se despacha a un hilo y la
+    # respuesta vuelve de inmediato: el front reconsulta a los segundos.
+    threading.Thread(
+        target=_simulate_site_background, args=(nickname, saved), daemon=True
+    ).start()
 
-    return jsonify({"nickname": nickname, "site": saved, "simulations": simulations}), 201
+    return jsonify({
+        "nickname": nickname,
+        "site": saved,
+        "simulations": [],
+        "simulations_scheduled": True,
+    }), 201
 
 
-@app.route("/api/heatmap", methods=["GET"])
-def api_heatmap():
-    """Mapa de calor de zonas de aterrizaje (precalculado en cada corrida de
-    simulaciones). Devuelve celdas agregadas [lat, lon, peso] para Leaflet.heat."""
-    return jsonify(heatmap.load_cache())
+def simulation_filters():
+    """Filtros de simulaciones leídos del query string, sin las claves vacías.
 
-
-@app.route("/api/simulations", methods=["GET"])
-def api_list_simulations():
-    filters = {
+    Los comparten `/api/simulations` y `/api/heatmap` para que la tabla y el
+    mapa de calor describan siempre el MISMO subconjunto de simulaciones."""
+    raw = {
         "site": request.args.get("site"),
         "balloon_model": request.args.get("balloon_model"),
         "day_offset": request.args.get("day_offset", type=int),
+        "launch_hour": request.args.get("launch_hour", type=int),
         "execution_date_from": request.args.get("execution_date_from"),
         "execution_date_to": request.args.get("execution_date_to"),
         "trajectory_date_from": request.args.get("trajectory_date_from"),
@@ -145,7 +198,43 @@ def api_list_simulations():
         "diameter_min": request.args.get("diameter_min", type=float),
         "diameter_max": request.args.get("diameter_max", type=float),
     }
-    return jsonify(storage.query_simulations(filters))
+    return {k: v for k, v in raw.items() if v is not None and v != ""}
+
+
+@app.route("/api/heatmap", methods=["GET"])
+def api_heatmap():
+    """Mapa de calor de zonas de aterrizaje: celdas agregadas [lat, lon, peso]
+    para Leaflet.heat. Admite los mismos filtros que `/api/simulations`; sin
+    filtros sirve el cache precalculado en cada corrida."""
+    return jsonify(heatmap.load_cache(simulation_filters()))
+
+
+# Paginacion de /api/simulations. Con la malla completa el historico crece
+# ~400 filas/dia: servirlo entero (y pintarlo entero en el DOM) deja de ser
+# viable en semanas. El limite por defecto acota la respuesta; el total real
+# viaja en la cabecera X-Total-Count para que el front pueda decirlo.
+DEFAULT_SIM_LIMIT = 500
+MAX_SIM_LIMIT = 5000
+
+
+def _pagination():
+    limit = request.args.get("limit", type=int)
+    offset = request.args.get("offset", type=int) or 0
+    if limit is None:
+        limit = DEFAULT_SIM_LIMIT
+    limit = max(1, min(limit, MAX_SIM_LIMIT))
+    return limit, max(0, offset)
+
+
+@app.route("/api/simulations", methods=["GET"])
+def api_list_simulations():
+    filters = simulation_filters()
+    limit, offset = _pagination()
+    rows = storage.query_simulations(filters, limit=limit, offset=offset)
+    total = storage.count_simulations(filters) if len(rows) == limit or offset else len(rows)
+    response = jsonify(rows)
+    response.headers["X-Total-Count"] = str(total)
+    return response
 
 
 @app.route("/api/simulations/<int:sim_id>/trajectory", methods=["GET"])
@@ -153,7 +242,10 @@ def api_simulation_trajectory(sim_id):
     sim = storage.get_simulation_by_id(sim_id)
     if not sim:
         return jsonify({"error": "Simulación no encontrada."}), 404
-    points = storage.read_trajectory_csv(sim["csv_filename"])
+    try:
+        points = storage.read_trajectory_csv(sim["csv_filename"])
+    except (OSError, ValueError) as e:
+        return jsonify({"error": f"La trayectoria no está disponible en disco: {e}"}), 404
     return jsonify({"simulation": sim, "trajectory": points})
 
 

@@ -19,7 +19,7 @@
    │  site-monitor.service  (Flask + gunicorn, 0.0.0.0:8002)    │
    │  · Dashboard Leaflet de vista única        (GET /)          │
    │  · API REST                                (GET/POST /api/*)│
-   │  · Escritura protegida por X-Admin-Token                   │
+   │  · Alta de sitios PÚBLICA, con guardas (§5c)               │
    └───────┬───────────────────────────────┬───────────────────┘
            │ http://localhost:8000          │ https (saliente)
            ▼                                ▼
@@ -43,7 +43,7 @@ La Pi mantiene **dos planos estrictamente separados**:
 
 | Plano | Vía | Qué expone |
 |---|---|---|
-| **Público** | Cloudflare Tunnel | **Solo** `site_monitor` (`:8002`) en `hab.scitechlab-dev.com`. Lectura pública; escritura por token. |
+| **Público** | Cloudflare Tunnel | **Solo** `site_monitor` (`:8002`) en `hab.scitechlab-dev.com`. Lectura pública y alta de sitios pública con guardas (§5c). |
 | **Administración** | Tailscale (red privada) | SSH (`:22`), VNC/wayvnc (`:5900`). Nunca por el túnel público. |
 
 Reglas que se respetan:
@@ -52,6 +52,12 @@ Reglas que se respetan:
   dashboard lo consume por `localhost`. Verificado: `…/api/v1/` público → 404.
 - SSH/VNC **no** están en el `config.yml` de cloudflared.
 - No se abren puertos en el router/firewall: todo lo público sale por el túnel.
+
+> **Sobre `data/admin_token.txt`.** Es un resto de la etapa en que el alta de
+> sitios exigía cabecera `X-Admin-Token`. **Hoy ninguna ruta comprueba ese
+> token**: el alta es pública por diseño (§5c). El archivo sigue en `data/`
+> (y en el backup) pero no interviene en ninguna decisión de autorización; se
+> puede borrar sin efecto sobre el servicio.
 
 ## 3. Servicios y puertos
 
@@ -96,10 +102,17 @@ Reglas que se respetan:
 3. `cron` dispara `simulate.py` a las **:40 de las 03/09/15/21** (≈ con margen tras cada ciclo).
 4. `simulate.py`:
    - consulta a Tawhiri la **vigencia del dataset** actual (`/api/datasetcheck`);
-   - si es el **mismo** dataset ya usado en la última corrida → se omite (idempotente);
-   - para **cada sitio** en `sites.json`, simula `day_offset = 0..7`
-     (lanzamiento hoy, mañana, …) deteniéndose al salir de la ventana de pronóstico;
-   - guarda cada trayectoria como **CSV** + una fila en **`simulations.db`**.
+   - si es el **mismo** dataset ya usado en la última corrida → se omite
+     (idempotente); las omisiones consecutivas se cuentan en
+     `data/simulate_state.json` y a partir de la cuarta imprime un AVISO
+     (el updater puede estar atascado);
+   - para **cada sitio** en `sites.json`, simula la malla `day_offset = 0..7`
+     × horas de lanzamiento `00/06/12/18Z` (lanzamiento hoy, mañana, …).
+     **Omite** los slots cuya hora ya pasó para el ciclo NOAA vigente (las 00Z
+     de hoy con el ciclo de las 12Z) y **corta** al agotarse la ventana de
+     pronóstico; ver la tabla de bordes en [`data.md`](data.md) §6;
+   - guarda cada trayectoria como **CSV** + una fila en **`simulations.db`**
+     (clave única por sitio/fecha/anticipación/hora/**dataset NOAA**).
 
 ### b) Petición del usuario (dashboard)
 
@@ -108,20 +121,35 @@ Reglas que se respetan:
 2. El usuario filtra el historial de simulaciones (por sitio, modelo de globo,
    day_offset, rango de fechas de ejecución/trayectoria, masa, diámetro de operación).
 3. Al elegir una simulación, `/api/simulations/<id>/trajectory` lee su CSV y la
-   dibuja en el mapa (ascenso + descenso, lanzamiento y aterrizaje).
+   dibuja en el mapa (ascenso + descenso, lanzamiento y aterrizaje). Se pueden
+   superponer varias a la vez, cada una con su color.
 4. Las capas de clima (lluvia/viento/temperatura) se pintan desde
    `/api/weather/grid` sobre el recuadro de El Salvador, y el **mapa de calor de
-   aterrizajes** desde `/api/heatmap` (capa "🔥 Aterrizajes").
+   aterrizajes** desde `/api/heatmap`.
+
+> **Los filtros gobiernan todo el tablero.** `/api/simulations` y `/api/heatmap`
+> comparten el mismo lector de filtros (`app.simulation_filters`), así que la
+> tabla y el mapa de calor siempre describen el **mismo subconjunto**. Sin
+> filtros, `/api/heatmap` sirve el cache precalculado; con filtros lo recalcula
+> al vuelo sobre SQLite. Detalle de la interfaz en [`frontend.md`](frontend.md).
+
+> **`/api/simulations` viene paginado.** Devuelve como mucho `limit` filas
+> (500 por defecto, 5000 máximo) desde `offset`, y el total real en la cabecera
+> `X-Total-Count`. El recorte afecta solo a la tabla: el mapa de calor y la
+> evaluación AAC siguen calculándose sobre el subconjunto **completo**.
 
 ### c) Alta de un sitio (pública, con guardas)
 
 1. `POST /api/sites` **sin clave** (función pública del dashboard). Guardas:
-   nickname 1–24 chars seguros, coordenadas válidas, tope de 300 sitios.
+   nickname 1–24 chars seguros y **sin repetir** (409 si ya existe),
+   coordenadas válidas, tope de 300 sitios.
 2. `balloon_physics` calcula ascenso/burst/descenso a partir de la física del
    globo y paracaídas (ver `docs/physics.md`).
-3. Se persiste en `sites.json` y se dispara una **simulación inmediata** (day 0–7)
-   con el último dataset; el siguiente ciclo de cron lo re-simulará. Tras simular
-   se **recalcula el mapa de calor** de aterrizajes (`heatmap.json`).
+3. Se persiste en `sites.json` y se despacha la simulación (malla day 0–7 ×
+   horas 00/06/12/18Z) **en un hilo de fondo** para no bloquear la petición;
+   la respuesta llega de inmediato y el front reconsulta a los segundos. Tras
+   simular se **recalcula el mapa de calor** de aterrizajes (`heatmap.json`).
+   Si el hilo falla, el siguiente ciclo de cron re-simula el sitio igualmente.
 
 > "Alta de sitio" es contenido público de la app; la **gestión del servidor**
 > (SSH/VNC/systemd) es otra cosa y va solo por Tailscale (ver §2).

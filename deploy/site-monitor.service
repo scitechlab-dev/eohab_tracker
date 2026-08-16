@@ -15,7 +15,9 @@ After=network.target
 Type=simple
 User=scitechlab-pi
 WorkingDirectory=/home/scitechlab-pi/Documents/eohab_tracker/site_monitor
-ExecStart=/usr/bin/python3 -m gunicorn -b 0.0.0.0:8002 app:app
+# --workers 2: con 1 solo, una peticion lenta dejaba a todos sin respuesta.
+# --timeout 60: margen para endpoints lentos (Tawhiri) sin colgar el worker.
+ExecStart=/usr/bin/python3 -m gunicorn -b 0.0.0.0:8002 --workers 2 --timeout 60 app:app
 Restart=always
 RestartSec=3
 

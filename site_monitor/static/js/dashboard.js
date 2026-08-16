@@ -42,27 +42,57 @@ const layerControl = L.control.layers(baseLayers, {}, { position: "topright", co
     }
 })();
 
-/* ---------- Capas meteorológicas NOAA sobre El Salvador ----------
-   Malla de pronóstico del modelo GFS de NOAA (vía Open-Meteo) renderizada
-   como celdas de precipitación y flechas de viento. Cobertura exacta de
-   El Salvador, sin tiles externos. */
+/* ---------- Capas de datos ----------
+   Todo lo que se puede pintar sobre el mapa vive en una capa registrada en el
+   control de capas, de modo que "Mostrar todo" / "Ocultar todo" gobiernen la
+   vista completa y no solo el clima.
+
+   · sitios y trayectorias  → lo que genera el propio proyecto
+   · aterrizajes (calor)    → agregado de las simulaciones filtradas
+   · precipitación/temperatura/viento → malla GFS de NOAA vía Open-Meteo */
+const siteMarkersLayer = L.layerGroup();
+const trajectoryLayer = L.layerGroup();
 const precipLayer = L.layerGroup();
 const windLayer = L.layerGroup();
 const tempLayer = L.layerGroup();
-
-/* ---------- Capa de calor: zonas de aterrizaje más frecuentes ----------
-   Precalculada en el servidor (data/heatmap.json) cada vez que se generan
-   nuevas simulaciones. Las zonas donde más globos caen se ven "más calientes". */
 const heatLayer = L.heatLayer([], { radius: 26, blur: 20, minOpacity: 0.35, maxZoom: 12 });
+// Radio máximo de operación AAC alrededor de cada punto de lanzamiento.
+const aacRadiusLayer = L.layerGroup();
 
+/* Radio máximo regulatorio AAC (millas náuticas): el aterrizaje debe caer
+   dentro de este círculo alrededor del punto de lanzamiento. 1 nm = 1852 m. */
+const AAC_RADIUS_NM = 5;
+
+/* [etiqueta, capa, visible al abrir] — el orden es el del control de capas. */
+const OVERLAYS = [
+    ["Sitios monitoreados", siteMarkersLayer, true],
+    [`Radio AAC (${AAC_RADIUS_NM} nm)`, aacRadiusLayer, true],
+    ["Trayectorias", trajectoryLayer, true],
+    ["Aterrizajes (mapa de calor)", heatLayer, false],
+    ["Precipitación NOAA", precipLayer, true],
+    ["Temperatura NOAA", tempLayer, false],
+    ["Viento NOAA", windLayer, false],
+];
+
+/* El mapa de calor responde a los MISMOS filtros que la tabla: sin filtros el
+   servidor devuelve el cache del histórico completo; con filtros lo recalcula
+   sobre ese subconjunto. Así tabla, trayectorias y calor cuentan lo mismo. */
 async function loadHeatmap() {
+    const note = document.getElementById("heat-note");
     try {
-        const resp = await fetch("/api/heatmap");
+        const params = buildFilterParams();
+        const resp = await fetch(`/api/heatmap?${params.toString()}`);
         if (!resp.ok) return;
         const data = await resp.json();
         const pts = (data.points || []).map((p) => [p[0], p[1], p[2]]);
         heatLayer.setLatLngs(pts);
-        if (data.max) heatLayer.setOptions({ max: data.max });
+        heatLayer.setOptions({ max: data.max || 1 });
+        if (note) {
+            note.textContent = data.count
+                ? `Mapa de calor: ${data.count} aterrizaje(s) en ${data.cells} celda(s)` +
+                  `${data.filtered ? " con los filtros actuales" : " (histórico completo)"}.`
+                : "Mapa de calor: sin aterrizajes para los filtros actuales.";
+        }
     } catch (e) {
         console.warn("Mapa de calor no disponible:", e);
     }
@@ -126,17 +156,22 @@ function buildWeatherGrid(grid) {
         L.marker([p.latitude, p.longitude], {
             interactive: false,
             icon: L.divIcon({
-                className: "",
-                html: `<div style="font-size:11px;font-weight:700;color:#0b0e14;text-shadow:0 0 2px #fff">${Math.round(p.temperature_max_c)}°</div>`,
-                iconSize: [28, 14], iconAnchor: [14, 7],
+                className: "temp-label",
+                html: `${Math.round(p.temperature_max_c)}°`,
+                iconSize: [28, 16], iconAnchor: [14, 8],
             }),
         }).addTo(tempLayer);
 
         // Flecha de viento (apunta hacia donde sopla; dir = de dónde viene).
         const arrow = L.divIcon({
-            className: "",
-            html: `<div style="transform:rotate(${p.wind_direction_deg + 180}deg);font-size:18px;line-height:1;color:#eef1f7;text-shadow:0 0 3px #000">↑</div>`,
-            iconSize: [18, 18], iconAnchor: [9, 9],
+            className: "wind-arrow",
+            html: `<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"
+                        style="transform:rotate(${p.wind_direction_deg + 180}deg)">
+                     <path d="M12 3.6V20.4M12 3.6 7.1 9.2M12 3.6l4.9 5.6" fill="none"
+                           stroke="currentColor" stroke-width="2.2"
+                           stroke-linecap="round" stroke-linejoin="round"/>
+                   </svg>`,
+            iconSize: [20, 20], iconAnchor: [10, 10],
         });
         L.marker([p.latitude, p.longitude], { icon: arrow, interactive: true })
             .bindPopup(`Viento ${p.wind_speed_kmh} km/h desde ${p.wind_direction_deg}°`)
@@ -144,18 +179,77 @@ function buildWeatherGrid(grid) {
     });
 }
 
-async function addWeatherOverlays() {
-    layerControl.addOverlay(heatLayer, "🔥 Aterrizajes (calor)");
-    layerControl.addOverlay(precipLayer, "🌧 Precipitación NOAA");
-    layerControl.addOverlay(tempLayer, "🌡 Temperatura NOAA");
-    layerControl.addOverlay(windLayer, "💨 Viento NOAA");
+/* ---------- Registro de capas + control "Mostrar / Ocultar todo" ----------
+   Leaflet reconstruye la lista de capas cuando cambia el estado (_update vacía
+   solo las dos listas internas), así que el rótulo y la botonera se añaden al
+   formulario contenedor: sobreviven a esos redibujados. */
+function registerOverlays() {
+    OVERLAYS.forEach(([name, layer, visible]) => {
+        layerControl.addOverlay(layer, name);
+        if (visible) layer.addTo(map);
+    });
+
+    const list = layerControl._container.querySelector(".leaflet-control-layers-list");
+    if (!list || list.querySelector(".layers-actions")) return;
+
+    const title = document.createElement("div");
+    title.className = "layers-title";
+    title.textContent = "Capas de datos";
+    list.insertBefore(title, layerControl._overlaysList);
+
+    const actions = document.createElement("div");
+    actions.className = "layers-actions";
+    [["Mostrar todo", true], ["Ocultar todo", false]].forEach(([label, visible]) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "layers-btn";
+        btn.dataset.visible = String(visible);
+        btn.textContent = label;
+        btn.addEventListener("click", (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            setAllOverlays(visible);
+        });
+        actions.appendChild(btn);
+    });
+    list.appendChild(actions);
+
+    map.on("overlayadd overlayremove", updateLayerActions);
+    updateLayerActions();
+}
+
+function setAllOverlays(visible) {
+    OVERLAYS.forEach(([, layer]) => {
+        if (visible && !map.hasLayer(layer)) map.addLayer(layer);
+        else if (!visible && map.hasLayer(layer)) map.removeLayer(layer);
+    });
+    updateLayerActions();
+}
+
+/* Deshabilita el botón que ya no haría nada (todo visible / todo oculto). */
+function updateLayerActions() {
+    const shown = OVERLAYS.filter(([, layer]) => map.hasLayer(layer)).length;
+    document.querySelectorAll(".layers-btn").forEach((btn) => {
+        const wantsVisible = btn.dataset.visible === "true";
+        btn.disabled = wantsVisible ? shown === OVERLAYS.length : shown === 0;
+    });
+}
+
+/* Fecha de HOY en la zona horaria del usuario. `toISOString()` da la fecha
+   UTC: en El Salvador (UTC−6) a partir de las 18:00 locales devolvía el día
+   siguiente, así que el clima "de hoy" era el de mañana toda la tarde. */
+function todayLocalISO() {
+    const now = new Date();
+    return new Date(now.getTime() - now.getTimezoneOffset() * 60000)
+        .toISOString().slice(0, 10);
+}
+
+async function loadWeatherGrid() {
     try {
-        const today = new Date().toISOString().slice(0, 10);
+        const today = todayLocalISO();
         const resp = await fetch(`/api/weather/grid?date=${today}`);
         if (!resp.ok) return;
-        const grid = await resp.json();
-        buildWeatherGrid(grid);
-        precipLayer.addTo(map); // precipitación visible por defecto
+        buildWeatherGrid(await resp.json());
     } catch (e) {
         console.warn("Malla meteorológica no disponible:", e);
     }
@@ -170,7 +264,6 @@ if (savedBase && baseLayers[savedBase]) {
 map.on("baselayerchange", (e) => localStorage.setItem("hab-base", e.name));
 
 /* ---------- Estado ---------- */
-let siteMarkersLayer = L.layerGroup().addTo(map);
 let pickMarker = null;
 
 /* Multi-trayectoria: varias trayectorias superpuestas a la vez, cada una con
@@ -181,6 +274,7 @@ const TRAJ_COLORS = [
 ];
 let colorCursor = 0;
 const activeTrajectories = new Map(); // simId -> { layerGroup, color, latlngs, row }
+let currentSims = [];                 // filas que hay ahora mismo en la tabla
 
 function nextColor() {
     const c = TRAJ_COLORS[colorCursor % TRAJ_COLORS.length];
@@ -226,8 +320,21 @@ async function loadStatus() {
         const chip = document.getElementById("chip-noaa");
         const text = chip.querySelector(".chip-text");
         if (data.noaa_reachable) {
-            chip.classList.add("ok"); chip.classList.remove("bad");
-            text.textContent = `NOAA ${data.noaa_dataset_validity ?? "vigente"}`;
+            // Dataset sano: el ciclo vigente no debería llevar más de ~12 h
+            // publicado (NOAA publica 4 ciclos/día). Si pasa, el pipeline
+            // updater→Tawhiri está parado y el chip se pone en rojo.
+            const validity = data.noaa_dataset_validity;
+            const ageH = validity ? (Date.now() - new Date(validity).getTime()) / 36e5 : null;
+            if (ageH != null && Number.isFinite(ageH) && ageH > 12) {
+                chip.classList.add("bad"); chip.classList.remove("ok");
+                chip.title = `El dataset NOAA tiene ${Math.floor(ageH)} h: el updater puede estar fallando`;
+                text.textContent = `Dataset viejo (${Math.floor(ageH)} h)`;
+            } else {
+                chip.classList.add("ok"); chip.classList.remove("bad");
+                chip.title = "Vigencia del dataset NOAA / Tawhiri";
+                // El rótulo del chip ya dice "NOAA": aquí solo va la vigencia.
+                text.textContent = validity ?? "vigente";
+            }
         } else {
             chip.classList.add("bad"); chip.classList.remove("ok");
             text.textContent = "Tawhiri sin contacto";
@@ -240,7 +347,7 @@ async function loadStatus() {
 }
 
 async function loadWeather() {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = todayLocalISO();
     const el = document.querySelector("#chip-weather .chip-text");
     try {
         const resp = await fetch(`/api/weather?date=${today}`);
@@ -277,10 +384,20 @@ async function loadSites() {
                 `Ascenso: ${site.ascent_rate} m/s · Descenso: ${site.descent_rate} m/s`
             )
             .addTo(siteMarkersLayer);
+
+        // Círculo del radio máximo AAC alrededor del punto de lanzamiento.
+        L.circle([site.latitude, site.longitude], {
+            radius: AAC_RADIUS_NM * 1852,
+            color: "#f5b942", weight: 1.5, dashArray: "6 6",
+            fillColor: "#f5b942", fillOpacity: 0.05,
+        })
+            .bindPopup(`<strong>${nickname}</strong><br>Radio máximo AAC: ${AAC_RADIUS_NM} nm`)
+            .addTo(aacRadiusLayer);
     });
 
-    // Comparte el catálogo con el panel de fiabilidad.
+    // Comparte el catálogo con los paneles de fiabilidad y AAC.
     fillAccuracySites(sites);
+    fillAacSites(sites);
 
     if (urlSite && sites[urlSite]) {
         map.setView([sites[urlSite].latitude, sites[urlSite].longitude], 9);
@@ -304,18 +421,45 @@ function buildFilterParams() {
     return params;
 }
 
+/* La tabla se sirve paginada: el servidor devuelve como mucho PAGE_SIZE filas
+   (las más recientes) y el total real en la cabecera X-Total-Count. El mapa de
+   calor y la evaluación AAC sí trabajan sobre el subconjunto completo, así que
+   el recorte solo afecta a lo que se dibuja, no a la estadística. */
+const PAGE_SIZE = 500;
+
 async function loadSimulations() {
     const params = buildFilterParams();
+    params.set("limit", String(PAGE_SIZE));
     const resp = await fetch(`/api/simulations?${params.toString()}`);
     const sims = await resp.json();
+    const total = Number(resp.headers.get("X-Total-Count") || sims.length);
+
+    // El mapa de calor describe el mismo subconjunto que la tabla.
+    loadHeatmap();
+
+    currentSims = sims;
     const tbody = document.querySelector("#sim-table tbody");
     tbody.innerHTML = "";
-    document.getElementById("sim-count").textContent = sims.length;
+    document.getElementById("sim-count").textContent =
+        total > sims.length ? `${sims.length} de ${total}` : String(sims.length);
     document.getElementById("sim-empty").classList.toggle("show", sims.length === 0);
+
+    const truncNote = document.getElementById("sim-truncated");
+    if (truncNote) {
+        truncNote.textContent = total > sims.length
+            ? `Mostrando las ${sims.length} simulaciones más recientes de ${total}. ` +
+              `Acota con los filtros para ver el resto; el mapa de calor y la pestaña AAC ` +
+              `sí usan las ${total}.`
+            : "";
+        truncNote.classList.toggle("show", total > sims.length);
+    }
 
     // Al recargar la lista, las trayectorias dibujadas ya no aplican: limpiar.
     clearTrajectories();
 
+    // Las filas se montan en un fragmento y se insertan de una vez: añadirlas
+    // al tbody una a una fuerza un reflow por fila (cientos por recarga).
+    const fragment = document.createDocumentFragment();
     sims.forEach((sim) => {
         const tr = document.createElement("tr");
         tr.dataset.simId = sim.id;
@@ -336,14 +480,18 @@ async function loadSimulations() {
         check.addEventListener("keydown", (e) => {
             if (e.key === " " || e.key === "Enter") { e.preventDefault(); toggleTrajectory(sim, tr); }
         });
-        tbody.appendChild(tr);
+        fragment.appendChild(tr);
     });
+    tbody.appendChild(fragment);
 
     // Comodidad: mostrar y enfocar la primera simulación de la lista.
     if (sims.length) focusTrajectory(sims[0]);
 }
 
 async function drawTrajectory(sim, color) {
+    // Si el usuario había ocultado la capa, pedir una trayectoria la reactiva:
+    // dibujar algo que no se ve sería una acción sin respuesta visible.
+    if (!map.hasLayer(trajectoryLayer)) map.addLayer(trajectoryLayer);
     const resp = await fetch(`/api/simulations/${sim.id}/trajectory`);
     const data = await resp.json();
     const latlngs = data.trajectory.map((p) => [parseFloat(p.latitude), parseFloat(p.longitude)]);
@@ -359,8 +507,29 @@ async function drawTrajectory(sim, color) {
         .bindPopup(`<strong>${sim.site_nickname}</strong> · aterrizaje (+${sim.day_offset}d)<br>Diámetro: ${sim.diameter_nm != null ? Number(sim.diameter_nm).toFixed(2) : "—"} nm`)
         .addTo(layerGroup);
 
-    layerGroup.addTo(map);
+    // Todas las trayectorias cuelgan de una sola capa: se pueden ocultar en
+    // bloque desde el control de capas sin perder la selección de la tabla.
+    trajectoryLayer.addLayer(layerGroup);
     return { layerGroup, latlngs };
+}
+
+function rowFor(simId) {
+    return document.querySelector(`#sim-table tbody tr[data-sim-id="${simId}"]`);
+}
+
+/* Dibuja una trayectoria si no estaba ya en el mapa. Punto único de entrada:
+   lo usan la casilla, el clic en la fila y la selección masiva. */
+async function showTrajectory(sim, tr) {
+    const existing = activeTrajectories.get(sim.id);
+    if (existing) return existing;
+    const row = tr || rowFor(sim.id);
+    const color = nextColor();
+    const { layerGroup, latlngs } = await drawTrajectory(sim, color);
+    const entry = { layerGroup, color, latlngs, row };
+    activeTrajectories.set(sim.id, entry);
+    if (row) markRow(row, color);
+    updateTrajToolbar();
+    return entry;
 }
 
 /* Alterna una trayectoria en el mapa sin mover la vista. */
@@ -369,33 +538,59 @@ async function toggleTrajectory(sim, tr) {
         removeTrajectory(sim.id);
         return;
     }
-    const color = nextColor();
-    const { layerGroup, latlngs } = await drawTrajectory(sim, color);
-    activeTrajectories.set(sim.id, { layerGroup, color, latlngs, row: tr });
-    markRow(tr, color);
-    updateTrajToolbar();
+    await showTrajectory(sim, tr);
 }
 
 /* Muestra la trayectoria (si no lo estaba) y ajusta la vista a ella. */
 async function focusTrajectory(sim) {
-    const tr = document.querySelector(`#sim-table tbody tr[data-sim-id="${sim.id}"]`);
-    if (!activeTrajectories.has(sim.id)) {
-        const color = nextColor();
-        const { layerGroup, latlngs } = await drawTrajectory(sim, color);
-        activeTrajectories.set(sim.id, { layerGroup, color, latlngs, row: tr });
-        if (tr) markRow(tr, color);
-        updateTrajToolbar();
-    }
-    const entry = activeTrajectories.get(sim.id);
+    const entry = await showTrajectory(sim);
     if (entry && entry.latlngs.length) {
         map.fitBounds(entry.latlngs, { padding: [60, 60], maxZoom: 11 });
+    }
+}
+
+/* ---------- Selección masiva de filas ----------
+   La casilla de la cabecera marca/desmarca todas las filas de la tabla. Cada
+   trayectoria es una petición y un polígono más en el mapa, así que se dibujan
+   por tandas (para no disparar cientos de peticiones a la vez). No hay tope:
+   se pueden mostrar todas las filas del resultado filtrado. */
+const BULK_BATCH = 6;
+let bulkBusy = false;
+
+async function showAllTrajectories() {
+    const pending = currentSims.filter((sim) => !activeTrajectories.has(sim.id));
+    if (!pending.length) return;
+
+    for (let i = 0; i < pending.length; i += BULK_BATCH) {
+        await Promise.all(
+            pending.slice(i, i + BULK_BATCH).map((sim) => showTrajectory(sim).catch(() => null))
+        );
+    }
+    toast(`${pending.length} trayectoria(s) añadidas al mapa.`, "ok");
+}
+
+async function toggleAllTrajectories() {
+    if (bulkBusy) return;
+    const master = document.getElementById("traj-check-all");
+    const allShown = currentSims.length > 0 &&
+        currentSims.every((sim) => activeTrajectories.has(sim.id));
+
+    bulkBusy = true;
+    if (master) master.setAttribute("aria-busy", "true");
+    try {
+        if (allShown) clearTrajectories();
+        else await showAllTrajectories();
+    } finally {
+        bulkBusy = false;
+        if (master) master.removeAttribute("aria-busy");
+        updateTrajToolbar();
     }
 }
 
 function removeTrajectory(simId) {
     const entry = activeTrajectories.get(simId);
     if (!entry) return;
-    map.removeLayer(entry.layerGroup);
+    trajectoryLayer.removeLayer(entry.layerGroup);
     if (entry.row) unmarkRow(entry.row);
     activeTrajectories.delete(simId);
     updateTrajToolbar();
@@ -427,6 +622,15 @@ function updateTrajToolbar() {
     shown.querySelector(".traj-shown-n").textContent = n;
     shown.hidden = n === 0;
     clearBtn.hidden = n === 0;
+
+    // Casilla maestra: marcada si están todas las filas de la tabla, "mixed" si
+    // solo algunas. Es el mismo tri-estado de cualquier tabla con selección.
+    const master = document.getElementById("traj-check-all");
+    if (!master) return;
+    const total = currentSims.length;
+    const inTable = currentSims.filter((sim) => activeTrajectories.has(sim.id)).length;
+    master.setAttribute("aria-checked", total && inTable === total ? "true" : inTable ? "mixed" : "false");
+    master.setAttribute("aria-disabled", total ? "false" : "true");
 }
 
 /* ---------- Globos (para el form de alta) ---------- */
@@ -513,14 +717,19 @@ document.getElementById("add-site-form").addEventListener("submit", async (ev) =
             errEl.textContent = data.error || "Error desconocido.";
             return;
         }
+        // La simulación corre en segundo plano en el servidor (no bloquea la
+        // petición): se avisa y se vuelve a consultar cuando ya debe haber resultados.
+        const simMsg = data.simulations_scheduled
+            ? "Simulaciones en curso: aparecerán en la tabla en unos segundos."
+            : `${(data.simulations || []).length} simulación(es) generadas.`;
         resultEl.innerHTML = `
             <strong>“${data.nickname}” guardado.</strong><br>
             Ascenso ${data.site.ascent_rate} m/s · Burst ${data.site.burst_altitude} m ·
             Descenso ${data.site.descent_rate} m/s · Neck lift ${data.site.neck_lift_g} g<br>
-            ${data.simulations.length} simulación(es) generadas.
+            ${simMsg}
             ${data.warning ? "<br>Aviso: " + data.warning : ""}`;
         resultEl.classList.add("show");
-        toast(`Punto “${data.nickname}” agregado · ${data.simulations.length} simulaciones`, "ok");
+        toast(`Punto “${data.nickname}” agregado · simulando…`, "ok");
 
         // refresca todo sin recargar la página
         if (pickMarker) { map.removeLayer(pickMarker); pickMarker = null; }
@@ -531,6 +740,10 @@ document.getElementById("add-site-form").addEventListener("submit", async (ev) =
         await loadSimulations();
         await loadStatus();
         await loadHeatmap();
+        // Reconsultar cuando la simulación en background previsiblemente terminó.
+        [25000, 75000].forEach((t) => setTimeout(() => {
+            loadSimulations(); loadHeatmap(); loadStatus();
+        }, t));
     } catch (e) {
         errEl.textContent = "No se pudo contactar al servidor.";
     } finally {
@@ -569,6 +782,18 @@ document.getElementById("traj-clear").addEventListener("click", (e) => {
     clearTrajectories();
 });
 document.getElementById("traj-shown").addEventListener("click", (e) => e.stopPropagation());
+
+/* Casilla maestra de la cabecera: marca/desmarca TODAS las filas de la tabla
+   de una vez (dibuja las trayectorias por tandas, con tope). Mismo contrato de
+   eventos que las casillas de fila: clic y teclado (espacio/enter). */
+const masterCheck = document.getElementById("traj-check-all");
+masterCheck.addEventListener("click", (e) => {
+    e.stopPropagation();
+    toggleAllTrajectories();
+});
+masterCheck.addEventListener("keydown", (e) => {
+    if (e.key === " " || e.key === "Enter") { e.preventDefault(); toggleAllTrajectories(); }
+});
 
 /* ---------- Filtros: enviar / limpiar ---------- */
 document.getElementById("filters-form").addEventListener("submit", (ev) => {
@@ -787,12 +1012,142 @@ function isoToDdMmYyyy(iso) {
     });
 })();
 
+/* ---------- Panel AAC (cumplimiento regulatorio) ---------- */
+function fillAacSites(sites) {
+    const sel = document.getElementById("aac-site");
+    if (!sel) return;
+    sel.innerHTML = "";
+    Object.keys(sites).sort().forEach((nick) => {
+        const opt = document.createElement("option");
+        opt.value = nick;
+        opt.textContent = nick;
+        sel.appendChild(opt);
+    });
+}
+
+function renderAacCompliance(data, site, periodLabel) {
+    const out = document.getElementById("aac-result");
+    if (!data.samples) {
+        out.innerHTML = `<p class="acc-empty">Sin simulaciones para
+            <strong>${escHtml(site)}</strong> en el período elegido.</p>`;
+        return;
+    }
+
+    const d = data.dist_nm;
+    const pctDentro = (data.dentro_radio / data.samples * 100).toFixed(1);
+    const pctFuera = data.prob_fuera_pct.toFixed(1);
+    const ci = data.prob_fuera_ci95_pct;
+    const ciTxt = ci
+        ? ` <span class="muted">(IC 95 %: ${ci[0]}–${ci[1]} %)</span>`
+        : ` <span class="muted">(muestra &lt; 10: sin intervalo de confianza)</span>`;
+
+    // Barras: probabilidad de salir del radio por anticipación.
+    const maxPct = Math.max(1, ...data.by_day_offset.map((r) => r.prob_fuera_pct));
+    const bars = data.by_day_offset.map((r) => {
+        const pct = Math.min(100, (r.prob_fuera_pct / maxPct) * 100);
+        return `
+            <div class="acc-bar" title="${r.samples} simulación(es) con anticipación +${r.day_offset}">
+                <span class="acc-bar-label">día +${r.day_offset}</span>
+                <div class="acc-bar-track"><div class="acc-bar-fill" style="width:${pct.toFixed(1)}%"></div></div>
+                <span class="acc-bar-label">${r.prob_fuera_pct} %</span>
+            </div>`;
+    }).join("");
+
+    const rows = data.by_day_offset.map((r) => `
+        <tr>
+            <td>+${r.day_offset}</td><td>${r.samples}</td><td>${r.median_nm}</td>
+            <td>${r.fuera_radio}</td><td>${r.prob_fuera_pct} %</td>
+        </tr>`).join("");
+
+    const w = data.worst;
+    out.innerHTML = `
+        <div class="acc-summary">
+            <strong>${escHtml(site)}</strong> · radio máximo <strong>${data.radio_nm} nm</strong>
+            · <strong>${data.samples}</strong> simulaciones${periodLabel}.<br>
+            Distancia lanzamiento→aterrizaje (nm): mín ${d.min} · mediana ${d.median} ·
+            media ${d.mean} · p90 ${d.p90} · máx ${d.max}.
+        </div>
+        <div class="aac-stack" title="Verde: dentro del radio · rojo: fuera">
+            <span class="aac-stack-in" style="width:${pctDentro}%"></span>
+        </div>
+        <p class="acc-empty">
+            Dentro del radio: <strong>${data.dentro_radio}</strong> (${pctDentro} %) ·
+            fuera: <strong>${data.fuera_radio}</strong> (${pctFuera} %).<br>
+            Probabilidad estimada de aterrizaje fuera del radio:
+            <strong>${pctFuera} %</strong>${ciTxt}.
+        </p>
+        <h4 class="aac-sub">Riesgo por anticipación (días antes del lanzamiento)</h4>
+        ${bars}
+        <table class="acc-table">
+            <thead><tr><th>Día</th><th>Muestras</th><th>Mediana (nm)</th><th>Fuera</th><th>P(fuera)</th></tr></thead>
+            <tbody>${rows}</tbody>
+        </table>
+        ${w ? `
+        <p class="acc-empty">
+            Peor caso: <strong>${w.diameter_nm} nm</strong> — simulación
+            #${w.simulation_id}, trayectoria ${escHtml(w.trajectory_date)}
+            (+${w.day_offset} d, ${String(w.launch_hour).padStart(2, "0")}Z),
+            ejecución ${escHtml(w.execution_date)}.
+            <button type="button" id="aac-worst-btn" class="btn-mini">Ver en el mapa</button>
+        </p>` : ""}
+        <p class="acc-empty muted">Estimación basada en el histórico de simulaciones
+            (GFS/Tawhiri); no sustituye el análisis operacional del lanzamiento.</p>
+    `;
+
+    const worstBtn = document.getElementById("aac-worst-btn");
+    if (worstBtn) worstBtn.addEventListener("click", () => focusTrajectory({
+        id: w.simulation_id,
+        site_nickname: site,
+        trajectory_date: w.trajectory_date,
+        day_offset: w.day_offset,
+        diameter_nm: w.diameter_nm,
+    }));
+}
+
+(function setupAacPanel() {
+    const form = document.getElementById("aac-form");
+    if (!form) return;
+    form.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        const site = document.getElementById("aac-site").value;
+        if (!site) return;
+        const out = document.getElementById("aac-result");
+        out.innerHTML = `<p class="acc-empty">Evaluando…</p>`;
+
+        const params = new URLSearchParams();
+        const from = document.getElementById("aac-date-from").value;
+        const to = document.getElementById("aac-date-to").value;
+        const radio = document.getElementById("aac-radio").value;
+        if (from) params.set("trajectory_date_from", from);
+        if (to) params.set("trajectory_date_to", to);
+        if (radio) params.set("radio_nm", radio);
+
+        try {
+            const resp = await fetch(
+                `/api/sites/${encodeURIComponent(site)}/compliance?${params.toString()}`
+            );
+            const data = await resp.json();
+            if (!resp.ok) {
+                out.innerHTML = `<p class="acc-empty">${escHtml(data.error || "Error")}</p>`;
+                return;
+            }
+            const periodLabel = (from || to)
+                ? ` (trayectoria ${from || "inicio"} → ${to || "hoy"})`
+                : " (histórico completo)";
+            renderAacCompliance(data, site, periodLabel);
+        } catch {
+            out.innerHTML = `<p class="acc-empty">No se pudo contactar al servidor.</p>`;
+        }
+    });
+})();
+
 /* ---------- Init ---------- */
 const urlSiteParam = new URLSearchParams(window.location.search).get("site");
 loadStatus();
 loadWeather();
 loadBalloons();
-addWeatherOverlays();
+registerOverlays();
+loadWeatherGrid();
 loadHeatmap();
 applyMobileDefaults();
 loadSites().then(() => {

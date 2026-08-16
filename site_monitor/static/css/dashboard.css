@@ -302,6 +302,21 @@ body {
 
 .error { color: var(--danger); font-size: 0.8rem; margin: 4px 0 0; min-height: 1em; }
 
+/* Recuento del mapa de calor bajo los filtros: confirma que el calor y la
+   tabla describen el mismo subconjunto. */
+.heat-note {
+    margin: 12px 0 0;
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--accent-2);
+    border-radius: 9px;
+    background: var(--field-bg);
+    color: var(--muted);
+    font-size: 0.74rem;
+    line-height: 1.45;
+    min-height: 1em;
+}
+
 .form-result {
     font-size: 0.8rem;
     line-height: 1.5;
@@ -334,6 +349,7 @@ body {
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 14px;
     padding: 10px 16px;
     cursor: pointer;
     user-select: none;
@@ -362,10 +378,14 @@ body {
     background: transparent;
     border: none;
     color: var(--muted);
-    font-size: 1rem;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 2px;
     cursor: pointer;
-    transition: transform 0.25s;
+    transition: transform 0.25s, color 0.15s;
 }
+.drawer-chevron:hover { color: var(--text); }
 .sim-drawer.collapsed .drawer-chevron { transform: rotate(180deg); }
 
 .drawer-body {
@@ -406,7 +426,8 @@ tbody tr.is-shown td:first-child { box-shadow: inset 3px 0 0 var(--row-color, va
 
 /* Casilla-swatch para mostrar/ocultar la trayectoria en el mapa */
 .col-show { width: 34px; text-align: center; }
-th.col-show { font-size: 0.9rem; }
+th.col-show { line-height: 0; color: var(--muted); }
+th.col-show svg { vertical-align: middle; }
 .traj-check {
     display: inline-block;
     width: 16px;
@@ -463,6 +484,16 @@ th.col-show { font-size: 0.9rem; }
     display: none;
 }
 .sim-empty.show { display: block; }
+
+/* Aviso de tabla recortada (la respuesta viene paginada). */
+.sim-truncated {
+    color: var(--muted);
+    font-size: 0.78rem;
+    text-align: center;
+    padding: 8px 18px 14px;
+    display: none;
+}
+.sim-truncated.show { display: block; }
 
 /* ---------- Marcador temporal "fijar ubicación" ---------- */
 .pin-pulse {
@@ -525,6 +556,53 @@ th.col-show { font-size: 0.9rem; }
     margin-bottom: 6px;
 }
 .leaflet-control-layers-separator { border-top: 1px solid var(--border) !important; margin: 8px 0 !important; }
+
+/* Rótulo "Capas de datos": mismo tratamiento que "Tipo de mapa", con aire
+   arriba porque va precedido del separador de Leaflet. */
+.leaflet-control-layers-list .layers-title + * { margin-top: 2px; }
+.leaflet-control-layers-overlays + .layers-actions { margin-top: 10px; }
+
+/* Botonera "Mostrar todo / Ocultar todo" */
+.layers-actions {
+    display: flex;
+    gap: 6px;
+    padding-top: 9px;
+    border-top: 1px solid var(--border);
+}
+.layers-btn {
+    flex: 1;
+    background: var(--field-bg);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 5px 8px;
+    font-family: inherit;
+    font-size: 0.72rem;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: border-color 0.12s, color 0.12s, background 0.12s;
+}
+.layers-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.layers-btn:disabled { opacity: 0.42; cursor: default; }
+.layers-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* Etiqueta de temperatura sobre la malla NOAA */
+.temp-label {
+    font-size: 11px;
+    font-weight: 700;
+    color: #0b0e14;
+    text-align: center;
+    line-height: 16px;
+    text-shadow: 0 0 2px #fff, 0 0 4px #fff;
+}
+
+/* Flecha de viento: SVG monocromo con sombra, en vez de un carácter de texto */
+.wind-arrow {
+    color: #eef1f7;
+    filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.85));
+}
+.wind-arrow svg { display: block; }
 .leaflet-bar a {
     background: transparent !important;
     color: var(--text) !important;
@@ -556,14 +634,29 @@ th.col-show { font-size: 0.9rem; }
 
 /* ---------- Celular ---------- */
 @media (max-width: 760px) {
+    /* En celular la barra es una rejilla: marca + botón "i" arriba y los chips
+       en una tira que se desliza, en vez de tres bloques apilados que se comen
+       media pantalla. */
     .app-topbar {
         top: 8px; left: 8px; right: 8px;
-        flex-direction: column;
-        align-items: stretch;
+        display: grid;
+        grid-template-columns: 1fr auto;
+        grid-template-areas: "brand info" "chips chips";
+        align-items: center;
         gap: 8px;
-        padding: 10px 12px;
+        padding: 9px 12px;
     }
-    .status-chips { justify-content: flex-start; }
+    .brand { grid-area: brand; }
+    .info-btn { grid-area: info; }
+    .status-chips {
+        grid-area: chips;
+        flex-wrap: nowrap;
+        justify-content: flex-start;
+        overflow-x: auto;
+        scrollbar-width: none;
+        padding-bottom: 1px;
+    }
+    .status-chips::-webkit-scrollbar { display: none; }
     .chip { font-size: 0.72rem; padding: 4px 10px; }
 
     /* El panel ocupa casi toda la pantalla y entra desde la izquierda */
@@ -739,6 +832,31 @@ th.col-show { font-size: 0.9rem; }
     color: var(--muted);
     font-size: 0.85rem;
     padding: 8px 4px;
+}
+.muted { color: var(--muted); }
+
+/* Barra de cumplimiento AAC: verde = dentro del radio, rojo = fuera. */
+.aac-stack {
+    display: flex;
+    height: 14px;
+    margin: 10px 4px 2px;
+    border-radius: 7px;
+    overflow: hidden;
+    background: var(--danger);
+    border: 1px solid var(--border);
+}
+.aac-stack-in {
+    display: block;
+    height: 100%;
+    background: var(--ok);
+}
+.aac-sub {
+    color: var(--muted);
+    font-size: 0.72rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    margin: 12px 4px 4px;
 }
 
 @media (max-width: 760px) {

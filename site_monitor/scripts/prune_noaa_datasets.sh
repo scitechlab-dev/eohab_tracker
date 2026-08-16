@@ -12,19 +12,16 @@
 # no hace nada. NO toca `ruaumoko-dataset` (es estatico, se baja una sola vez).
 #
 # Cron:  50 3,9,15,21 * * *   (10 min despues del simulate.py de cada ciclo)
-# Log :  ~/.../site_monitor/data/prune.log
+# Log :  ~/.../site_monitor/data/prune.log (lo escribe la redireccion del cron;
+#        el script solo imprime a stdout para no duplicar cada linea).
 
 set -euo pipefail
 
 CONTAINER="tawhiri-docker-compose-tawhiri-1"
 DATASETS_DIR="/srv/tawhiri-datasets"
 KEEP=2                  # ciclo actual + uno anterior de margen
-LOG_DIR="/home/scitechlab-pi/Documents/eohab_tracker/site_monitor/data"
-LOG_FILE="$LOG_DIR/prune.log"
 
-mkdir -p "$LOG_DIR"
-
-log() { printf '[%s] %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" | tee -a "$LOG_FILE"; }
+log() { printf '[%s] %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"; }
 
 # 1) El contenedor debe estar en pie; si no, salimos silenciosamente (otro
 #    cron/servicio lo reportara) en vez de fallar el cron.

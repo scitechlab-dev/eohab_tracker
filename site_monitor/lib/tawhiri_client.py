@@ -8,13 +8,34 @@ class TawhiriError(Exception):
     pass
 
 
-def get_dataset_validity():
-    """Returns the RFC3339 timestamp of the currently loaded NOAA/GFS dataset."""
-    resp = requests.get(f"{TAWHIRI_BASE_URL}/api/datasetcheck", timeout=TIMEOUT_S)
-    resp.raise_for_status()
-    data = resp.json()
+def _parse_response(resp):
+    """Convierte una respuesta de Tawhiri en su JSON, o en TawhiriError legible.
+
+    Tawhiri reporta los errores de prediccion como JSON con clave "error"
+    (incluso con codigos HTTP de error), asi que primero se intenta parsear el
+    cuerpo; solo si no es JSON se recurre al estado HTTP."""
+    try:
+        data = resp.json()
+    except ValueError:
+        if resp.status_code >= 400:
+            raise TawhiriError(
+                f"Tawhiri respondió HTTP {resp.status_code} sin cuerpo JSON."
+            )
+        raise TawhiriError("Tawhiri devolvió una respuesta no-JSON.")
     if "error" in data:
         raise TawhiriError(data["error"]["description"])
+    if resp.status_code >= 400:
+        raise TawhiriError(f"Tawhiri respondió HTTP {resp.status_code}.")
+    return data
+
+
+def get_dataset_validity():
+    """Returns the RFC3339 timestamp of the currently loaded NOAA/GFS dataset."""
+    try:
+        resp = requests.get(f"{TAWHIRI_BASE_URL}/api/datasetcheck", timeout=TIMEOUT_S)
+    except requests.RequestException as e:
+        raise TawhiriError(f"No se pudo contactar a Tawhiri: {e}") from e
+    data = _parse_response(resp)
     return data["request"]["dataset"]
 
 
@@ -35,8 +56,8 @@ def predict(site, launch_datetime_iso):
         "burst_altitude": site["burst_altitude"],
         "descent_rate": site["descent_rate"],
     }
-    resp = requests.get(f"{TAWHIRI_BASE_URL}/api/v1/", params=params, timeout=TIMEOUT_S)
-    data = resp.json()
-    if "error" in data:
-        raise TawhiriError(data["error"]["description"])
-    return data
+    try:
+        resp = requests.get(f"{TAWHIRI_BASE_URL}/api/v1/", params=params, timeout=TIMEOUT_S)
+    except requests.RequestException as e:
+        raise TawhiriError(f"No se pudo contactar a Tawhiri: {e}") from e
+    return _parse_response(resp)

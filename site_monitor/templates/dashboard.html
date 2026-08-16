@@ -14,10 +14,10 @@
             <span class="chip-key">NOAA</span><span class="chip-text">…</span>
         </span>
         <span id="chip-weather" class="chip" title="Clima de hoy">
-            <span class="chip-key">☀ Clima</span><span class="chip-text">…</span>
+            <span class="chip-key">Clima</span><span class="chip-text">…</span>
         </span>
         <span id="chip-summary" class="chip" title="Resumen del monitoreo">
-            <span class="chip-key">📍 Monitoreo</span><span class="chip-text">…</span>
+            <span class="chip-key">Monitoreo</span><span class="chip-text">…</span>
         </span>
     </div>
     <button id="info-btn" class="info-btn" title="Acerca del proyecto" aria-label="Información">i</button>
@@ -29,9 +29,10 @@
 <!-- Panel lateral flotante -->
 <aside id="side-panel" class="side-panel glass">
     <div class="tabs">
-        <button class="tab is-active" data-tab="add">＋ Nuevo punto</button>
+        <button class="tab is-active" data-tab="add">Nuevo punto</button>
         <button class="tab" data-tab="filters">Filtros</button>
-        <button class="tab" data-tab="accuracy">📐 Fiabilidad</button>
+        <button class="tab" data-tab="accuracy">Fiabilidad</button>
+        <button class="tab" data-tab="aac">AAC</button>
     </div>
 
     <!-- TAB: Agregar punto -->
@@ -97,6 +98,11 @@
 
     <!-- TAB: Filtros -->
     <div class="tab-pane" data-pane="filters">
+        <p class="pane-hint">
+            Los filtros gobiernan todo a la vez: la tabla de simulaciones, las
+            trayectorias dibujadas y el <strong>mapa de calor de aterrizajes</strong>,
+            que se recalcula sobre el mismo subconjunto.
+        </p>
         <form id="filters-form" class="form">
             <label class="field">Sitio
                 <select id="f-site"><option value="">Todos</option></select>
@@ -138,6 +144,7 @@
                 <button type="button" id="filters-clear" class="btn-ghost">Limpiar</button>
             </div>
         </form>
+        <p id="heat-note" class="heat-note"></p>
     </div>
 
     <!-- TAB: Fiabilidad (comparación por anticipación) -->
@@ -163,6 +170,38 @@
         </form>
         <div id="acc-result" class="acc-result"></div>
     </div>
+
+    <!-- TAB: AAC (cumplimiento regulatorio de radio de operación) -->
+    <div class="tab-pane" data-pane="aac">
+        <p class="pane-hint">
+            Por regulación AAC, el aterrizaje debe caer dentro de un
+            <strong>radio máximo</strong> alrededor del punto de lanzamiento.
+            Esta evaluación mide, sobre el histórico simulado del sitio en el
+            período elegido, la distancia lanzamiento→aterrizaje y la probabilidad
+            de superar ese radio. El círculo de radio se dibuja en el mapa como
+            capa <strong>“Radio AAC”</strong>.
+        </p>
+        <form id="aac-form" class="form">
+            <label class="field">Sitio
+                <select id="aac-site" required></select>
+            </label>
+            <div class="field-row">
+                <label class="field">Trayectoria desde
+                    <input type="date" id="aac-date-from">
+                </label>
+                <label class="field">Trayectoria hasta
+                    <input type="date" id="aac-date-to">
+                </label>
+            </div>
+            <label class="field">Radio máximo (nm)
+                <input type="number" id="aac-radio" step="0.1" min="0.1" value="5">
+            </label>
+            <div class="filter-actions">
+                <button type="submit" class="btn-primary">Evaluar cumplimiento</button>
+            </div>
+        </form>
+        <div id="aac-result" class="acc-result"></div>
+    </div>
 </aside>
 
 <!-- Drawer inferior: tabla de simulaciones -->
@@ -174,15 +213,24 @@
                 <span class="traj-shown-n">0</span> en el mapa
             </span>
             <button type="button" id="traj-clear" class="btn-mini" title="Quitar todas las trayectorias del mapa" hidden>Limpiar mapa</button>
-            <button class="drawer-chevron" id="drawer-chevron" title="Expandir/colapsar">▾</button>
+            <button class="drawer-chevron" id="drawer-chevron" title="Expandir/colapsar" aria-label="Expandir o colapsar la tabla">
+                <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+                    <path d="M3.5 6 8 10.5 12.5 6" fill="none" stroke="currentColor"
+                          stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+            </button>
         </div>
     </header>
     <div class="drawer-body">
-        <p class="drawer-hint">Marca la casilla para superponer <strong>varias trayectorias</strong> a la vez sobre el mapa de calor. Cada una toma un color; clic en la fila para enfocarla.</p>
+        <p class="drawer-hint">Marca la casilla para superponer <strong>varias trayectorias</strong> a la vez sobre el mapa de calor. La casilla de la cabecera <strong>marca y desmarca todas</strong> las filas de la tabla. Cada una toma un color; clic en la fila para enfocarla.</p>
         <table id="sim-table">
             <thead>
                 <tr>
-                    <th class="col-show" title="Mostrar en el mapa">👁</th>
+                    <th class="col-show">
+                        <span id="traj-check-all" class="traj-check traj-check-all"
+                              role="checkbox" aria-checked="false" tabindex="0"
+                              title="Marcar o desmarcar todas las trayectorias de la tabla"></span>
+                    </th>
                     <th>ID</th><th>Sitio</th>
                     <th>Ejecución</th><th>Trayectoria</th><th>Día +N</th>
                     <th>Hora</th><th>Globo</th><th>Payload (g)</th><th>Diám. (nm)</th><th>Dataset NOAA</th>
@@ -191,6 +239,7 @@
             <tbody></tbody>
         </table>
         <p id="sim-empty" class="sim-empty">No hay simulaciones para los filtros actuales.</p>
+        <p id="sim-truncated" class="sim-truncated"></p>
     </div>
 </section>
 
@@ -198,7 +247,7 @@
 <div id="info-modal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="info-title">
     <div class="modal glass">
         <button id="info-close" class="modal-close" title="Cerrar" aria-label="Cerrar">×</button>
-        <h2 id="info-title">🎈 Proyecto EOHAB · Monitoreo de Sitios de Lanzamiento</h2>
+        <h2 id="info-title">Proyecto EOHAB · Monitoreo de Sitios de Lanzamiento</h2>
 
         <p class="modal-lead">
             Plataforma para <strong>monitorear sitios candidatos de lanzamiento de globos de
@@ -219,15 +268,20 @@
         <ol>
             <li><strong>Explora el mapa</strong>: elige el tipo de mapa (oscuro, satélite, relieve…)
                 arriba a la derecha.</li>
-            <li><strong>Activa capas</strong>: precipitación, viento y temperatura de NOAA sobre
-                El Salvador, y el <strong>mapa de calor de aterrizajes</strong> (zonas donde más
-                caen los globos).</li>
-            <li><strong>Agrega un punto a monitorear</strong>: en el panel “＋ Nuevo punto”, haz
+            <li><strong>Activa capas</strong>: sitios, trayectorias, mapa de calor de aterrizajes,
+                radio máximo AAC (5 nm) alrededor de cada sitio y precipitación, viento y
+                temperatura de NOAA sobre El Salvador. Con
+                <strong>Mostrar todo</strong> / <strong>Ocultar todo</strong> se activan o se
+                limpian todas de una vez.</li>
+            <li><strong>Agrega un punto a monitorear</strong>: en el panel “Nuevo punto”, haz
                 clic en el mapa o escribe las coordenadas, elige globo/gas/payload y guarda. El
                 sistema calcula la física (ascenso, burst, descenso) y genera las simulaciones.</li>
             <li><strong>Consulta el historial</strong>: en “Filtros” acota por sitio, anticipación,
-                fechas, modelo de globo o diámetro; haz clic en una simulación para dibujar su
-                trayectoria.</li>
+                fechas, modelo de globo o diámetro. Los filtros mandan sobre todo el tablero —
+                la tabla, las trayectorias y el mapa de calor muestran el mismo subconjunto.</li>
+            <li><strong>Evalúa el cumplimiento AAC</strong>: en la pestaña “AAC” elige sitio y
+                período para ver la estadística de distancias de aterrizaje y la probabilidad
+                de superar el radio máximo regulatorio.</li>
         </ol>
 
         <h3>Créditos</h3>

@@ -71,6 +71,18 @@ curl -s localhost:8000/api/datasetcheck | python3 -m json.tool
 curl -sI https://hab.scitechlab-dev.com/api/v1/ | head -1   # debe dar 404
 ```
 
+### Antes de reiniciar tras tocar el código
+
+La suite de tests no toca `data/` ni la red, así que se puede correr en la
+propia Pi en cualquier momento (tarda menos de un segundo):
+
+```bash
+cd ~/Documents/eohab_tracker/site_monitor && python3 -m unittest discover -s tests -t .
+sudo systemctl restart site-monitor        # solo si los tests pasan
+```
+
+Detalle de qué cubre cada módulo en [`testing.md`](testing.md).
+
 ---
 
 ## 4. Alta de sitios: función PÚBLICA
@@ -102,8 +114,18 @@ endpoint tiene guardas (en `app.py`):
 
 Se recalcula **automáticamente** cada vez que se generan simulaciones (cron
 `simulate.py` o alta de un sitio) y se cachea en `data/heatmap.json`. Servido en
-`GET /api/heatmap`; en el mapa es la capa **"🔥 Aterrizajes (calor)"**. Para
-forzar un recálculo manual:
+`GET /api/heatmap`; en el mapa es la capa **"Aterrizajes (mapa de calor)"**.
+
+El cache es solo la vista **sin filtros**. Cuando el dashboard aplica filtros,
+`/api/heatmap` recibe los mismos parámetros que `/api/simulations` y recalcula
+al vuelo, de modo que tabla y calor nunca se contradicen:
+
+```bash
+curl -s "localhost:8002/api/heatmap" | head -c 120                     # histórico completo (cache)
+curl -s "localhost:8002/api/heatmap?site=ZUYAT&day_offset=1" | head -c 120   # subconjunto (al vuelo)
+```
+
+Para forzar un recálculo manual del cache:
 
 ```bash
 cd ~/Documents/eohab_tracker/site_monitor
@@ -199,3 +221,30 @@ tar xzf ~/eohab-backups/eohab-data-AAAAMMDD-HHMMSS.tgz \
 | `502` en `/api/weather*` | Open-Meteo caído o fecha fuera de ventana | Reintentar; verificar salida a internet |
 | Público da 404/502 | `site-monitor` caído o túnel mal apuntado | `systemctl status site-monitor cloudflared` |
 | Cron no simula | dataset sin cambios (idempotente) o crontab | `tail data/simulate.log`; `crontab -l` |
+| El dataset NOAA lleva días sin cambiar | El `updater` descarta cada ciclo por fecha límite vencida (típico tras días con la Pi apagada) | Ver el bloque siguiente |
+
+### El dataset NOAA se quedó congelado
+
+Síntoma: el chip NOAA muestra una vigencia de hace días, `simulate.log` repite
+"Dataset … ya fue usado en la última corrida" y el log del updater repite
+`Deadline for AAAAMMDDHH reached, skipping`. La descarga de un ciclo GFS pesa
+~9,5 GB; si no termina antes de su fecha límite, se descarta entera y se pasa al
+siguiente, que puede volver a llegar tarde.
+
+```bash
+# 1) Confirmar qué dataset sirve Tawhiri y qué está intentando el updater
+curl -s localhost:8000/api/datasetcheck
+docker logs tawhiri-docker-compose-updater-1 --tail 30
+docker exec tawhiri-docker-compose-tawhiri-1 ls -la /srv/tawhiri-datasets
+
+# 2) Un archivo `download-AAAAMMDDHH` es una descarga en curso; los nombres de
+#    10 dígitos son ciclos completos y utilizables.
+# 3) Reiniciar el updater para que reenganche con el ciclo vigente:
+docker restart tawhiri-docker-compose-updater-1
+
+# 4) Cuando aparezca un ciclo nuevo, forzar la corrida sin esperar al cron:
+cd ~/Documents/eohab_tracker/site_monitor && python3 simulate.py
+```
+
+Mientras el dataset no cambie, `simulate.py` **no** vuelve a simular: es el
+comportamiento idempotente correcto, no un fallo del runner.

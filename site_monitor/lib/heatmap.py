@@ -21,14 +21,16 @@ CELL_DEG = 0.05
 HEATMAP_FILE = os.path.join(storage.DATA_DIR, "heatmap.json")
 
 
-def compute(cell_deg=CELL_DEG):
+def compute(cell_deg=CELL_DEG, filters=None):
     """Agrega los aterrizajes en celdas y devuelve {points, max, count, cells}.
-    `points` = lista de [lat, lon, peso] (peso = nº de aterrizajes en la celda)."""
+    `points` = lista de [lat, lon, peso] (peso = nº de aterrizajes en la celda).
+
+    `filters` acepta el mismo diccionario que `storage.query_simulations`, de modo
+    que el mapa de calor puede responder al mismo subconjunto que la tabla de
+    simulaciones (sitio, anticipación, rango de fechas, globo, masa, diámetro).
+    Sin filtros agrega el histórico completo, que es lo que se cachea."""
     counter = Counter()
-    for sim in storage.query_simulations():
-        lat, lon = sim.get("landing_lat"), sim.get("landing_lon")
-        if lat is None or lon is None:
-            continue
+    for lat, lon in storage.query_landings(filters):
         key = (round(lat / cell_deg) * cell_deg, round(lon / cell_deg) * cell_deg)
         counter[key] += 1
 
@@ -40,11 +42,13 @@ def compute(cell_deg=CELL_DEG):
         "count": sum(counter.values()),
         "cells": len(points),
         "cell_deg": cell_deg,
+        "filtered": bool(filters),
     }
 
 
 def rebuild_cache():
-    """Recalcula y guarda heatmap.json de forma atómica. Devuelve los datos."""
+    """Recalcula y guarda heatmap.json de forma atómica. Devuelve los datos.
+    Siempre sobre el histórico completo: el cache es la vista sin filtros."""
     data = compute()
     os.makedirs(storage.DATA_DIR, exist_ok=True)
     tmp = HEATMAP_FILE + ".tmp"
@@ -54,8 +58,14 @@ def rebuild_cache():
     return data
 
 
-def load_cache():
-    """Lee el cache; si no existe o está corrupto, lo reconstruye al vuelo."""
+def load_cache(filters=None):
+    """Mapa de calor listo para servir.
+
+    Con filtros se calcula al vuelo (es una consulta indexada sobre SQLite, no
+    justifica cache). Sin filtros se sirve el cache; si no existe o está
+    corrupto, se reconstruye."""
+    if filters:
+        return compute(filters=filters)
     try:
         with open(HEATMAP_FILE) as f:
             return json.load(f)

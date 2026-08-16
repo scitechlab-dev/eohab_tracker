@@ -24,8 +24,12 @@ def get_weather_grid(date_str, bbox=EL_SALVADOR_BBOX, nx=6, ny=6):
     lats, lons = [], []
     for j in range(ny):
         for i in range(nx):
-            lats.append(round(lat_min + (lat_max - lat_min) * j / (ny - 1), 4))
-            lons.append(round(lon_min + (lon_max - lon_min) * i / (nx - 1), 4))
+            # Con una sola fila/columna no hay paso que repartir: se toma el
+            # borde inferior del recuadro (evita dividir entre cero).
+            lats.append(round(lat_min + (lat_max - lat_min) * j / (ny - 1), 4)
+                        if ny > 1 else round(lat_min, 4))
+            lons.append(round(lon_min + (lon_max - lon_min) * i / (nx - 1), 4)
+                        if nx > 1 else round(lon_min, 4))
 
     params = {
         "latitude": ",".join(str(v) for v in lats),
